@@ -10,6 +10,17 @@ Pre-1.0: minor bumps may break the API (see README).
 
 ### Fixed
 
+- Input hook never activating when ByteHook's task pended forever:
+  on device, ByteHook accepted the `initializeMotionEvent` hook task
+  but its callback never fired and no input event ever arrived, so no
+  touch reached the menu. `install_input_hook()` now treats "no
+  outcome reported by the end of install" as a failed ByteHook route:
+  it claims the route for ShadowHook, stands the ByteHook task down
+  with `bytehook_unhook()` (so the task can never be applied on top of
+  the inline hook later), and installs the ShadowHook inline hook.
+  A route-state claim (single compare-exchange) guarantees exactly
+  one hook route is ever live, including when ByteHook's callback
+  races the install.
 - `shadowhook_init()` failing with `SHADOWHOOK_ERRNO_INIT_LINKER`
   (12): the build now produces ShadowHook's companion
   `libshadowhook_nothing.so` (from the vendored `nothing/sh_nothing.c`,

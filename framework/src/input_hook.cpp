@@ -3,9 +3,34 @@
 // in libinput.so.
 //
 // Primary route: ByteHook PLT hook on libinput.so's own PLT slot for the
-// symbol. Fallback (plan §4 names ShadowHook for this symbol): if ByteHook
-// reports an error for the task, an inline hook on the same symbol is
-// installed with ShadowHook instead. Exactly one route is ever active.
+// symbol. Fallback (plan §4 names ShadowHook for this symbol): an inline
+// hook on the same symbol, installed with ShadowHook. Exactly one route
+// is ever live; which one is decided by the route-state machine below:
+//
+//   - ByteHook's callback reports OK first        -> ByteHook route live.
+//   - ByteHook's callback reports an error        -> the callback claims
+//     the ShadowHook route and installs the inline hook.
+//   - ByteHook has reported NOTHING by the time install_input_hook()
+//     finishes (the task pends forever — seen on device: the task was
+//     created, its callback never fired, and no input event ever
+//     arrived) -> install_input_hook() claims the ShadowHook route,
+//     stands the ByteHook task down with bytehook_unhook(), and installs
+//     the inline hook itself.
+//   - bytehook_hook_single() returns no stub      -> no task, no
+//     callback will ever come; install the inline hook directly.
+//
+// Standing the task down is what makes "pending forever" safe to
+// abandon: bytehook_unhook() removes the task from ByteHook's task
+// manager, un-applies the PLT hook if the load monitor had applied it
+// in a race window, and destroys the task (bytehook.c), so after it
+// returns the callback can never fire for that task again. The unhook
+// is only ever called from the install thread, never from the task
+// callback: the callback can run under ByteHook's task-manager read
+// lock (bh_task_manager_hook_elf), while bytehook_unhook() takes the
+// write lock and destroys the task being iterated — calling it from
+// the callback would deadlock / use-after-free. A callback that fires
+// after the ShadowHook route was claimed therefore only records and
+// logs; the install thread's unhook is what removes its PLT hook.
 //
 // ByteHook outcome semantics (vendored bytehook.c / bh_task_manager.c):
 // bytehook_hook_single() returning a stub only proves the task object was
@@ -36,6 +61,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <time.h>
 
 #include "bytehook.h"
 #include "shadowhook.h"
@@ -228,8 +254,29 @@ const char* bytehook_status_name(int status) {
 // been reported. The callback can fire synchronously inside
 // bytehook_hook_single() or later from ByteHook's load monitor.
 std::atomic<int> g_bytehook_status{-1};
-// Set by the callback when its ShadowHook fallback install succeeded.
+// Set when the ShadowHook inline hook is live (installed by whichever
+// side won the route claim and completed the install).
 std::atomic<bool> g_fallback_active{false};
+
+// ---- Route arbitration ----
+//
+// Which hook route owns initializeMotionEvent. Transitions out of
+// kUndecided happen exactly once, by compare-exchange, so two sides
+// (the task callback on ByteHook's monitor thread, and
+// install_input_hook() on the init thread) can never both install a
+// hook. The winner of the ShadowHook claim owns installing the inline
+// hook and finishes by setting g_fallback_active (success) or moving
+// the state to kFailed.
+enum class RouteState { kUndecided, kByteHookLive, kShadowHookLive, kFailed };
+std::atomic<RouteState> g_route{RouteState::kUndecided};
+
+// Claims the ShadowHook route for the caller. Returns true only for the
+// one caller that wins the claim; every other caller must install
+// nothing.
+bool claim_shadowhook_route() {
+    RouteState expected = RouteState::kUndecided;
+    return g_route.compare_exchange_strong(expected, RouteState::kShadowHookLive);
+}
 
 using InitMotionEventFn = int32_t (*)(void* thiz, void* event, const void* msg);
 
@@ -248,6 +295,10 @@ int32_t proxy_shadowhook(void* thiz, void* event, const void* msg) {
     return g_shadow_orig(thiz, event, msg);
 }
 
+// Installs the ShadowHook inline hook. Callers must already hold the
+// ShadowHook route claim (claim_shadowhook_route()); this is the only
+// place the inline hook is created, and the claim guarantees it runs
+// at most once.
 bool install_shadowhook_fallback() {
     void* stub = shadowhook_hook_sym_name(kLibName, kSymbol,
                                           reinterpret_cast<void*>(&proxy_shadowhook),
@@ -266,11 +317,25 @@ void on_bytehook_task(bytehook_stub_t /*task_stub*/, int status_code,
                       void* /*new_func*/, void* /*prev_func*/, void* /*arg*/) {
     g_bytehook_status.store(status_code);
     if (status_code == BYTEHOOK_STATUS_CODE_OK) {
-        log::info("input: ByteHook hook active (caller=%s sym=%s)", caller_path_name, sym_name);
+        RouteState expected = RouteState::kUndecided;
+        if (g_route.compare_exchange_strong(expected, RouteState::kByteHookLive)) {
+            log::info("input: ByteHook hook active (caller=%s sym=%s)", caller_path_name, sym_name);
+        } else {
+            // The ShadowHook route was already claimed (install_input_hook
+            // is standing this task down, or the claim raced us). Do NOT
+            // unhook from here: this callback can run under ByteHook's
+            // task-manager read lock, and bytehook_unhook() takes the
+            // write lock and destroys the task being iterated. The
+            // install thread's bytehook_unhook() un-applies the PLT hook
+            // this callback just reported, so ShadowHook remains the
+            // only live route.
+            log::warn("input: ByteHook reported active after the ShadowHook route "
+                      "was claimed; the task is being stood down and ShadowHook "
+                      "stays the live route");
+        }
         return;
     }
-    log::warn("input: ByteHook hook NOT active: status=%d (%s) caller=%s sym=%s; "
-              "falling back to ShadowHook",
+    log::warn("input: ByteHook hook NOT active: status=%d (%s) caller=%s sym=%s",
               status_code, bytehook_status_name(status_code), caller_path_name, sym_name);
     if (status_code == BYTEHOOK_STATUS_CODE_INITERR_DLMTR) {
         // bh_task_manager.c: when the load-monitor setup fails, the task
@@ -280,9 +345,39 @@ void on_bytehook_task(bytehook_stub_t /*task_stub*/, int status_code,
         log::warn("input: INITERR_DLMTR means ByteHook's library-load monitor "
                   "could not be set up, so the hook was never attempted");
     }
-    if (install_shadowhook_fallback()) {
-        g_fallback_active.store(true);
+    if (claim_shadowhook_route()) {
+        log::info("input: falling back to ShadowHook (ByteHook status=%d (%s))",
+                  status_code, bytehook_status_name(status_code));
+        if (install_shadowhook_fallback()) {
+            g_fallback_active.store(true);
+        } else {
+            g_route.store(RouteState::kFailed);
+        }
+    } else {
+        // Another side already decided the route (e.g. install_input_hook
+        // claimed ShadowHook after this task pended); installing a second
+        // hook here would stack two hooks on the same function.
+        log::info("input: ByteHook error noted, but the input route is already "
+                  "decided; not installing a second hook");
     }
+}
+
+// Derives the final status once the ShadowHook route has been claimed
+// by the task callback. The claim is published before the callback
+// installs the inline hook on ByteHook's monitor thread, so the
+// outcome (g_fallback_active, or kFailed) can land a moment after the
+// claim becomes visible here; wait briefly for it rather than report
+// a state that is about to change.
+InputHookStatus shadowhook_outcome() {
+    for (int i = 0; i < 200; ++i) {
+        if (g_fallback_active.load()) return InputHookStatus::kActiveShadowHook;
+        if (g_route.load() == RouteState::kFailed) return InputHookStatus::kFailed;
+        if (g_route.load() != RouteState::kShadowHookLive) break;
+        const struct timespec ts {0, 1000000};  // 1 ms
+        nanosleep(&ts, nullptr);
+    }
+    return g_fallback_active.load() ? InputHookStatus::kActiveShadowHook
+                                    : InputHookStatus::kFailed;
 }
 
 }  // namespace
@@ -290,7 +385,7 @@ void on_bytehook_task(bytehook_stub_t /*task_stub*/, int status_code,
 const char* input_hook_status_text(InputHookStatus status) {
     switch (status) {
         case InputHookStatus::kActiveByteHook: return "active (ByteHook)";
-        case InputHookStatus::kActiveShadowHook: return "active (ShadowHook fallback)";
+        case InputHookStatus::kActiveShadowHook: return "active (ShadowHook)";
         case InputHookStatus::kPending:
             return "pending (ByteHook task created, hook not yet active)";
         case InputHookStatus::kFailed: return "FAILED (no input hook active)";
@@ -305,11 +400,17 @@ InputHookStatus install_input_hook() {
     if (!stub) {
         // bytehook.c: hook_single returns NULL only when ByteHook is not
         // initialized or the task could not be created. No task exists,
-        // so no callback will ever report — go straight to the fallback.
+        // so no callback will ever report and the ShadowHook claim below
+        // is uncontended — go straight to the inline hook.
         log::warn("input: bytehook_hook_single returned no stub (ByteHook not "
                   "initialized or task creation failed); falling back to ShadowHook");
-        return install_shadowhook_fallback() ? InputHookStatus::kActiveShadowHook
-                                             : InputHookStatus::kFailed;
+        (void)claim_shadowhook_route();
+        if (install_shadowhook_fallback()) {
+            g_fallback_active.store(true);
+            return InputHookStatus::kActiveShadowHook;
+        }
+        g_route.store(RouteState::kFailed);
+        return InputHookStatus::kFailed;
     }
     // The stub proves only that the task was created. The callback may
     // already have reported synchronously during the call above (it did
@@ -320,15 +421,37 @@ InputHookStatus install_input_hook() {
         return InputHookStatus::kActiveByteHook;
     }
     if (bh_status >= 0) {
-        // The callback already reported an error and already ran the
-        // ShadowHook fallback; its result decides the state.
-        return g_fallback_active.load() ? InputHookStatus::kActiveShadowHook
-                                        : InputHookStatus::kFailed;
+        // The callback already reported an error and already arbitrated
+        // the ShadowHook fallback; its outcome decides the state.
+        return shadowhook_outcome();
     }
-    log::info("input: ByteHook hook task created for %s in %s; hook is pending, "
-              "not yet active — ByteHook logs the outcome when it reports it",
-              kSymbol, kLibName);
-    return InputHookStatus::kPending;
+    // No outcome reported: the task is pending, and on device it pended
+    // forever (no callback, no input events). Do not leave the framework
+    // without an input hook: claim the ShadowHook route, stand the
+    // ByteHook task down so it can never be applied on top of the inline
+    // hook later, and install the inline hook. bytehook_unhook() also
+    // un-applies the PLT hook if ByteHook's load monitor applied it in
+    // the race window before the claim, so exactly one route is live
+    // when this returns.
+    if (claim_shadowhook_route()) {
+        log::info("input: ByteHook did not report the hook active during install; "
+                  "standing its task down and installing the ShadowHook inline hook");
+        const int unhook_rc = bytehook_unhook(stub);
+        log::info("input: bytehook_unhook(pending task) -> %d (%s)",
+                  unhook_rc, bytehook_status_name(unhook_rc));
+        if (install_shadowhook_fallback()) {
+            g_fallback_active.store(true);
+            return InputHookStatus::kActiveShadowHook;
+        }
+        g_route.store(RouteState::kFailed);
+        return InputHookStatus::kFailed;
+    }
+    // The callback decided the route concurrently while the task was
+    // being stood down (only possible on ByteHook's monitor thread).
+    if (g_route.load() == RouteState::kByteHookLive) {
+        return InputHookStatus::kActiveByteHook;
+    }
+    return shadowhook_outcome();
 }
 
 }  // namespace noctis
