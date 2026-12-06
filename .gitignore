@@ -1,0 +1,17 @@
+# CMake / build outputs
+build/
+build-*/
+.cxx/
+cmake-build-*/
+*.o
+*.so
+*.a
+
+# Android / Gradle (vendored deps ship Gradle projects; we never build them)
+.gradle/
+local.properties
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
