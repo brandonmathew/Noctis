@@ -1,0 +1,26 @@
+# Changelog
+
+All notable changes to Noctis are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Pre-1.0: minor bumps may break the API (see README).
+
+## [Unreleased]
+
+### Added
+
+- Monorepo scaffold: `framework/`, `engines/unity/`, `games/bullet-force/`,
+  `third_party/` with a root CMake project building `libnoctis.so` for
+  arm64-v8a (API 29+, `c++_static`, 16 KB page-aligned).
+- Stage 1 probe source (`framework/src/stage1_probe.cpp`): constructor +
+  marker file proving the framework loads inside a repackaged game.
+- Empty Bullet Force game module stub so the framework+bullet-force build
+  leg compiles and links.
+- Vendored dependencies, each with a `VERSION.md`: BNM v2.5.2
+  (commit-pinned; upstream publishes no tags), ShadowHook v2.0.1,
+  ByteHook v1.1.2, Dear ImGui v1.93.1.
+- GitHub Actions `build.yml`: matrix {framework-only, framework+bullet-force}
+  × {Debug, Release} on NDK r27c; Release jobs verify 16 KB LOAD alignment
+  and the absence of a `libc++_shared.so` dependency; built `.so` files
+  uploaded as artifacts with 14-day retention.
