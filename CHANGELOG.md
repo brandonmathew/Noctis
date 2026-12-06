@@ -8,6 +8,25 @@ Pre-1.0: minor bumps may break the API (see README).
 
 ## [Unreleased]
 
+### Changed
+
+- Input hook interception point moved from
+  `InputConsumer::initializeMotionEvent` to `InputConsumer::consume`
+  in libinput.so: the Stage 1 symbol probe proved
+  `initializeMotionEvent` does not exist in Android 17's libinput.so
+  (no dynsym entry, and no library imports it, so neither the
+  ShadowHook name lookup nor the ByteHook PLT route could ever
+  reach it). The hook is now a single ShadowHook inline hook on
+  `consume()` — the entry libandroid_runtime imports and every input
+  event is produced through. The proxy inspects the built
+  `MotionEvent` after the original returns: it feeds ImGui, applies
+  the same capture rules (menu open, or DOWN on the floating
+  button), and swallows a captured gesture by rewriting the event's
+  action to CANCEL via `MotionEvent::setAction`. All
+  InputEvent/MotionEvent methods are resolved from libinput.so by
+  mangled name at install time and logged; if `setAction` cannot be
+  resolved the hook runs observe-only (feeds ImGui, never rewrites).
+
 ### Fixed
 
 - Input hook never activating when ByteHook's task pended forever:

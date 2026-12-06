@@ -140,9 +140,9 @@ void* init_thread(void*) {
     dump_shadowhook_records("after input hook install");
 
     log::info("init: complete (diagnostic)");
-    // The input entry is the state when install returned; ByteHook's
-    // callback line in this log is the definitive outcome if it reports
-    // after this point (see input_hook.cpp for the state meanings).
+    // All three states are final when the summary prints: the input
+    // hook is a single ShadowHook hook whose install result is known
+    // synchronously (see input_hook.cpp for the state meanings).
     log::info("init: summary: shadowhook: %d, bytehook: %d, render hook: %s, "
               "input hook: %s",
               sh_rc, bh_rc, render_ok ? "installed" : "FAILED",

@@ -1,8 +1,8 @@
 # Noctis framework core -> libnoctis.so
 #
 # Stage 1 (part 2): core skeleton — automatic init, file logger,
-# eglSwapBuffers render hook (ShadowHook), InputConsumer input hook
-# (ByteHook, ShadowHook fallback), ImGui menu shell.
+# eglSwapBuffers render hook (ShadowHook), InputConsumer::consume
+# input hook (ShadowHook), ImGui menu shell.
 #
 # The vendored libraries are compiled from source directly in this file
 # instead of via their own CMakeLists.txt: the vendored ShadowHook and
