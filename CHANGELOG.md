@@ -10,6 +10,29 @@ Pre-1.0: minor bumps may break the API (see README).
 
 ### Added
 
+- Stage 1 core skeleton (framework): automatic init from the library
+  constructor — file logger (`noctis.log` in the host app's external
+  files directory, logcat mirror), ShadowHook + ByteHook init, wait for
+  `libil2cpp.so` ("engine ready"), then hook installation.
+- Render hook: `eglSwapBuffers` (ShadowHook) driving Dear ImGui
+  (OpenGL3 backend) on the game's render thread.
+- ImGui menu shell: floating circular button toggling a tabbed window
+  (ESP / Aimbot / Misc / Settings) with placeholder controls; Settings
+  shows the framework version and log path.
+- Input hook: `InputConsumer::initializeMotionEvent` in libinput.so
+  (ByteHook PLT hook, ShadowHook inline fallback). Touches are fed to
+  ImGui; touches belonging to the menu or the button are swallowed by
+  rewriting the input message's action to CANCEL so they never reach
+  the game.
+- Vendored ShadowHook, ByteHook, and ImGui are now compiled into
+  `libnoctis.so` from source (see the "Noctis build integration" notes
+  in each library's `VERSION.md`).
+
+### Removed
+
+- Stage 1 probe source (`framework/src/stage1_probe.cpp`), superseded by
+  the core skeleton's init.
+
 - Monorepo scaffold: `framework/`, `engines/unity/`, `games/bullet-force/`,
   `third_party/` with a root CMake project building `libnoctis.so` for
   arm64-v8a (API 29+, `c++_static`, 16 KB page-aligned).
