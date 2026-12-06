@@ -54,20 +54,21 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          SO="build/framework/libnoctis.so"
-          echo "== DT_NEEDED for $SO =="
-          "$READELF" -d "$SO" | grep NEEDED
-          if "$READELF" -d "$SO" | grep -q "libc++_shared"; then
-            echo "FAIL: libnoctis.so depends on libc++_shared.so (ANDROID_STL must be c++_static)"
-            exit 1
-          fi
-          echo "== LOAD segment alignment for $SO =="
-          "$READELF" -l "$SO" | grep LOAD
-          BAD=$("$READELF" -l "$SO" | grep LOAD | awk '{print $NF}' | grep -vc '^0x4000$' || true)
-          if [ "$BAD" != "0" ]; then
-            echo "FAIL: a LOAD segment is not 16 KB (0x4000) aligned"
-            exit 1
-          fi
+          for SO in build/framework/libnoctis.so build/framework/libshadowhook_nothing.so; do
+            echo "== DT_NEEDED for $SO =="
+            "$READELF" -d "$SO" | grep NEEDED || true
+            if "$READELF" -d "$SO" | grep -q "libc++_shared"; then
+              echo "FAIL: $SO depends on libc++_shared.so (ANDROID_STL must be c++_static)"
+              exit 1
+            fi
+            echo "== LOAD segment alignment for $SO =="
+            "$READELF" -l "$SO" | grep LOAD
+            BAD=$("$READELF" -l "$SO" | grep LOAD | awk '{print $NF}' | grep -vc '^0x4000$' || true)
+            if [ "$BAD" != "0" ]; then
+              echo "FAIL: a LOAD segment of $SO is not 16 KB (0x4000) aligned"
+              exit 1
+            fi
+          done
           echo "OK: all LOAD segments 0x4000-aligned, no libc++_shared dependency"
 
       - name: Upload built libraries
@@ -76,6 +77,7 @@ jobs:
           name: noctis-${{ matrix.leg }}-${{ matrix.build_type }}-arm64-v8a
           path: |
             build/framework/libnoctis.so
+            build/framework/libshadowhook_nothing.so
             build/games/bullet-force/libnoctis_bullet_force.so
           if-no-files-found: warn
           retention-days: 14
