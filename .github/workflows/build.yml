@@ -1,0 +1,81 @@
+name: build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Plan §9: one build.yml; toolchain pinned exactly (NDK r27c — bumps are
+# their own PRs); matrix {framework-only, framework+bullet-force} x
+# {Debug, Release}, arm64-v8a only; built .so files are uploaded as
+# artifacts (14-day retention) — they are the phone-test supply line.
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [framework, framework+bullet-force]
+        build_type: [Debug, Release]
+    name: ${{ matrix.leg }} / ${{ matrix.build_type }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install NDK r27c (pinned)
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+          local-cache: true
+
+      - name: Configure
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          EXTRA=""
+          if [ "${{ matrix.leg }}" = "framework+bullet-force" ]; then
+            EXTRA="-DNOCTIS_BUILD_BULLET_FORCE=ON"
+          fi
+          cmake -S . -B build \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            $EXTRA
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Verify 16 KB alignment + static STL (Release only)
+        if: matrix.build_type == 'Release'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          SO="build/framework/libnoctis.so"
+          echo "== DT_NEEDED for $SO =="
+          "$READELF" -d "$SO" | grep NEEDED
+          if "$READELF" -d "$SO" | grep -q "libc++_shared"; then
+            echo "FAIL: libnoctis.so depends on libc++_shared.so (ANDROID_STL must be c++_static)"
+            exit 1
+          fi
+          echo "== LOAD segment alignment for $SO =="
+          "$READELF" -l "$SO" | grep LOAD
+          BAD=$("$READELF" -l "$SO" | grep LOAD | awk '{print $NF}' | grep -vc '^0x4000$' || true)
+          if [ "$BAD" != "0" ]; then
+            echo "FAIL: a LOAD segment is not 16 KB (0x4000) aligned"
+            exit 1
+          fi
+          echo "OK: all LOAD segments 0x4000-aligned, no libc++_shared dependency"
+
+      - name: Upload built libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: noctis-${{ matrix.leg }}-${{ matrix.build_type }}-arm64-v8a
+          path: |
+            build/framework/libnoctis.so
+            build/games/bullet-force/libnoctis_bullet_force.so
+          if-no-files-found: warn
+          retention-days: 14
