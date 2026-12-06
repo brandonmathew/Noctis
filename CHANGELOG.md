@@ -8,6 +8,15 @@ Pre-1.0: minor bumps may break the API (see README).
 
 ## [Unreleased]
 
+### Fixed
+
+- `bytehook_init()` failing with `INITERR_SIG` (9): ByteHook now
+  compiles its own vendored `bytesig.c` with its `bytesig_*` globals
+  renamed to `bh_bytesig_*`, giving it signal state separate from
+  ShadowHook's copy — mirroring upstream's separate-library build.
+  Sharing one copy made ByteHook's init reject ShadowHook's earlier
+  SIGSEGV/SIGBUS registrations.
+
 ### Added
 
 - Stage 1 core skeleton (framework): automatic init from the library

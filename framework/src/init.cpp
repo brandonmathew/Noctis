@@ -105,25 +105,17 @@ void* init_thread(void*) {
 
     // ByteHook debug output goes to logcat only (bh_log.h routes every
     // BH_LOG_* macro to __android_log_print), so it cannot reach
-    // noctis.log; it is enabled anyway for completeness. The AUTOMATIC /
-    // MANUAL pair is an experiment: both return codes are logged so the
-    // next phone test shows what each mode reports.
+    // noctis.log; it is enabled anyway for completeness. (The diagnostic
+    // build's AUTOMATIC->MANUAL retry is gone: bytehook_init() caches
+    // its first result in bytehook.c, so the retry never re-ran init —
+    // proven in the Stage 1 diagnostic report.)
     const int bh_rc = bytehook_init(BYTEHOOK_MODE_AUTOMATIC, true);
     bytehook_set_debug(true);
-    int bh_manual_rc = -1;
     if (bh_rc != BYTEHOOK_STATUS_CODE_OK) {
-        log::error("init: bytehook_init(AUTOMATIC) -> %d (version %s)", bh_rc,
+        log::error("init: bytehook_init -> %d (version %s)", bh_rc,
                    bytehook_get_version());
-        bh_manual_rc = bytehook_init(BYTEHOOK_MODE_MANUAL, true);
-        if (bh_manual_rc != BYTEHOOK_STATUS_CODE_OK) {
-            log::error("init: bytehook_init(MANUAL, after AUTOMATIC failed) -> %d",
-                       bh_manual_rc);
-        } else {
-            log::info("init: bytehook_init(MANUAL, after AUTOMATIC failed) -> %d",
-                      bh_manual_rc);
-        }
     } else {
-        log::info("init: bytehook_init(AUTOMATIC) -> %d (version %s)", bh_rc,
+        log::info("init: bytehook_init -> %d (version %s)", bh_rc,
                   bytehook_get_version());
     }
 
