@@ -7,6 +7,19 @@
 // reports an error for the task, an inline hook on the same symbol is
 // installed with ShadowHook instead. Exactly one route is ever active.
 //
+// ByteHook outcome semantics (vendored bytehook.c / bh_task_manager.c):
+// bytehook_hook_single() returning a stub only proves the task object was
+// created. The outcome arrives through the task callback — synchronously
+// during the call if the monitor setup fails or libinput.so is already
+// loaded, or later, when libinput.so gets loaded and the load monitor
+// applies the task. Until the callback reports BYTEHOOK_STATUS_CODE_OK
+// the hook is NOT active. One failure worth naming: status
+// BYTEHOOK_STATUS_CODE_INITERR_DLMTR means ByteHook's library-load
+// monitor could not be set up (on arm64 it registers its dl-init/fini
+// callbacks through ShadowHook), and bh_task_manager_hook() then returns
+// WITHOUT calling bh_task_hook() — the hook was never attempted and,
+// the monitor being dead, will not be applied later either.
+//
 // How a touch is swallowed: initializeMotionEvent copies an InputMessage
 // (a plain POD struct) into a MotionEvent. Before the original function
 // runs, we parse the message; if the gesture belongs to the framework
@@ -173,6 +186,51 @@ void process_motion(const void* msg_void) {
 
 // ---- ByteHook route (primary) ----
 
+// Names for ByteHook's status codes (bytehook.h), so the log states what
+// a numeric code actually means.
+const char* bytehook_status_name(int status) {
+    switch (status) {
+        case BYTEHOOK_STATUS_CODE_OK: return "OK";
+        case BYTEHOOK_STATUS_CODE_UNINIT: return "UNINIT";
+        case BYTEHOOK_STATUS_CODE_INITERR_INVALID_ARG: return "INITERR_INVALID_ARG";
+        case BYTEHOOK_STATUS_CODE_INITERR_SYM: return "INITERR_SYM";
+        case BYTEHOOK_STATUS_CODE_INITERR_TASK: return "INITERR_TASK";
+        case BYTEHOOK_STATUS_CODE_INITERR_HOOK: return "INITERR_HOOK";
+        case BYTEHOOK_STATUS_CODE_INITERR_ELF: return "INITERR_ELF";
+        case BYTEHOOK_STATUS_CODE_INITERR_ELF_REFR: return "INITERR_ELF_REFR";
+        case BYTEHOOK_STATUS_CODE_INITERR_TRAMPO: return "INITERR_TRAMPO";
+        case BYTEHOOK_STATUS_CODE_INITERR_SIG: return "INITERR_SIG";
+        case BYTEHOOK_STATUS_CODE_INITERR_DLMTR: return "INITERR_DLMTR";
+        case BYTEHOOK_STATUS_CODE_INVALID_ARG: return "INVALID_ARG";
+        case BYTEHOOK_STATUS_CODE_UNMATCH_ORIG_FUNC: return "UNMATCH_ORIG_FUNC";
+        case BYTEHOOK_STATUS_CODE_NOSYM: return "NOSYM";
+        case BYTEHOOK_STATUS_CODE_GET_PROT: return "GET_PROT";
+        case BYTEHOOK_STATUS_CODE_SET_PROT: return "SET_PROT";
+        case BYTEHOOK_STATUS_CODE_SET_GOT: return "SET_GOT";
+        case BYTEHOOK_STATUS_CODE_NEW_TRAMPO: return "NEW_TRAMPO";
+        case BYTEHOOK_STATUS_CODE_APPEND_TRAMPO: return "APPEND_TRAMPO";
+        case BYTEHOOK_STATUS_CODE_GOT_VERIFY: return "GOT_VERIFY";
+        case BYTEHOOK_STATUS_CODE_REPEATED_FUNC: return "REPEATED_FUNC";
+        case BYTEHOOK_STATUS_CODE_READ_ELF: return "READ_ELF";
+        case BYTEHOOK_STATUS_CODE_CFI_HOOK_FAILED: return "CFI_HOOK_FAILED";
+        case BYTEHOOK_STATUS_CODE_ORIG_ADDR: return "ORIG_ADDR";
+        case BYTEHOOK_STATUS_CODE_INITERR_CFI: return "INITERR_CFI";
+        case BYTEHOOK_STATUS_CODE_IGNORE: return "IGNORE";
+        case BYTEHOOK_STATUS_CODE_INITERR_SAFE: return "INITERR_SAFE";
+        case BYTEHOOK_STATUS_CODE_INITERR_HUB: return "INITERR_HUB";
+        case BYTEHOOK_STATUS_CODE_OOM: return "OOM";
+        case BYTEHOOK_STATUS_CODE_DUP: return "DUP";
+        default: return "UNKNOWN";
+    }
+}
+
+// Outcome reported by ByteHook's task callback; -1 while no outcome has
+// been reported. The callback can fire synchronously inside
+// bytehook_hook_single() or later from ByteHook's load monitor.
+std::atomic<int> g_bytehook_status{-1};
+// Set by the callback when its ShadowHook fallback install succeeded.
+std::atomic<bool> g_fallback_active{false};
+
 using InitMotionEventFn = int32_t (*)(void* thiz, void* event, const void* msg);
 
 int32_t proxy_bytehook(void* thiz, void* event, const void* msg) {
@@ -206,28 +264,71 @@ bool install_shadowhook_fallback() {
 void on_bytehook_task(bytehook_stub_t /*task_stub*/, int status_code,
                       const char* caller_path_name, const char* sym_name,
                       void* /*new_func*/, void* /*prev_func*/, void* /*arg*/) {
+    g_bytehook_status.store(status_code);
     if (status_code == BYTEHOOK_STATUS_CODE_OK) {
         log::info("input: ByteHook hook active (caller=%s sym=%s)", caller_path_name, sym_name);
-    } else {
-        log::warn("input: ByteHook hook failed: status=%d caller=%s sym=%s; "
-                  "falling back to ShadowHook",
-                  status_code, caller_path_name, sym_name);
-        install_shadowhook_fallback();
+        return;
+    }
+    log::warn("input: ByteHook hook NOT active: status=%d (%s) caller=%s sym=%s; "
+              "falling back to ShadowHook",
+              status_code, bytehook_status_name(status_code), caller_path_name, sym_name);
+    if (status_code == BYTEHOOK_STATUS_CODE_INITERR_DLMTR) {
+        // bh_task_manager.c: when the load-monitor setup fails, the task
+        // callback fires with INITERR_DLMTR before bh_task_hook() is ever
+        // called — this hook was not attempted, and with the monitor down
+        // it will not be applied when libinput.so loads either.
+        log::warn("input: INITERR_DLMTR means ByteHook's library-load monitor "
+                  "could not be set up, so the hook was never attempted");
+    }
+    if (install_shadowhook_fallback()) {
+        g_fallback_active.store(true);
     }
 }
 
 }  // namespace
 
-bool install_input_hook() {
+const char* input_hook_status_text(InputHookStatus status) {
+    switch (status) {
+        case InputHookStatus::kActiveByteHook: return "active (ByteHook)";
+        case InputHookStatus::kActiveShadowHook: return "active (ShadowHook fallback)";
+        case InputHookStatus::kPending:
+            return "pending (ByteHook task created, hook not yet active)";
+        case InputHookStatus::kFailed: return "FAILED (no input hook active)";
+    }
+    return "unknown";
+}
+
+InputHookStatus install_input_hook() {
     bytehook_stub_t stub = bytehook_hook_single(
         kLibName, kLibName, kSymbol, reinterpret_cast<void*>(&proxy_bytehook),
         &on_bytehook_task, nullptr);
     if (!stub) {
-        log::warn("input: bytehook_hook_single returned no stub; falling back to ShadowHook");
-        return install_shadowhook_fallback();
+        // bytehook.c: hook_single returns NULL only when ByteHook is not
+        // initialized or the task could not be created. No task exists,
+        // so no callback will ever report — go straight to the fallback.
+        log::warn("input: bytehook_hook_single returned no stub (ByteHook not "
+                  "initialized or task creation failed); falling back to ShadowHook");
+        return install_shadowhook_fallback() ? InputHookStatus::kActiveShadowHook
+                                             : InputHookStatus::kFailed;
     }
-    log::info("input: ByteHook hook task queued for %s in %s", kSymbol, kLibName);
-    return true;
+    // The stub proves only that the task was created. The callback may
+    // already have reported synchronously during the call above (it did
+    // in Brandon's tests: the failure lines precede this point in the
+    // log), or it may report later, when libinput.so is processed.
+    const int bh_status = g_bytehook_status.load();
+    if (bh_status == BYTEHOOK_STATUS_CODE_OK) {
+        return InputHookStatus::kActiveByteHook;
+    }
+    if (bh_status >= 0) {
+        // The callback already reported an error and already ran the
+        // ShadowHook fallback; its result decides the state.
+        return g_fallback_active.load() ? InputHookStatus::kActiveShadowHook
+                                        : InputHookStatus::kFailed;
+    }
+    log::info("input: ByteHook hook task created for %s in %s; hook is pending, "
+              "not yet active — ByteHook logs the outcome when it reports it",
+              kSymbol, kLibName);
+    return InputHookStatus::kPending;
 }
 
 }  // namespace noctis

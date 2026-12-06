@@ -128,14 +128,17 @@ void* init_thread(void*) {
 
     const bool render_ok = install_render_hook();
     dump_shadowhook_records("after eglSwapBuffers hook attempt");
-    const bool input_ok = install_input_hook();
+    const InputHookStatus input_status = install_input_hook();
     dump_shadowhook_records("after input hook install");
 
     log::info("init: complete (diagnostic)");
+    // The input entry is the state when install returned; ByteHook's
+    // callback line in this log is the definitive outcome if it reports
+    // after this point (see input_hook.cpp for the state meanings).
     log::info("init: summary: shadowhook: %d, bytehook: %d, render hook: %s, "
               "input hook: %s",
               sh_rc, bh_rc, render_ok ? "installed" : "FAILED",
-              input_ok ? "installed" : "FAILED");
+              input_hook_status_text(input_status));
     return nullptr;
 }
 

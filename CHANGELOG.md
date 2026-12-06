@@ -10,6 +10,21 @@ Pre-1.0: minor bumps may break the API (see README).
 
 ### Fixed
 
+- `shadowhook_init()` failing with `SHADOWHOOK_ERRNO_INIT_LINKER`
+  (12): the build now produces ShadowHook's companion
+  `libshadowhook_nothing.so` (from the vendored `nothing/sh_nothing.c`,
+  mirroring upstream's separate target) and CI ships it next to
+  `libnoctis.so`. ShadowHook's linker init dlopens that library by name
+  to trigger its soinfo memory scan; the target was missing, so the
+  dlopen failed and init aborted before any hook could be installed.
+- Input hook logging contradicting itself: the init summary claimed
+  "input hook: installed" whenever ByteHook had accepted the hook task,
+  even when ByteHook's callback had already reported a failure and the
+  ShadowHook fallback had failed too. The summary and log lines now
+  report the true state (active via ByteHook / active via ShadowHook
+  fallback / pending / failed), and ByteHook status codes are logged
+  with their names (e.g. status 10 is `INITERR_DLMTR` — the load
+  monitor could not be set up, so the hook was never attempted).
 - `bytehook_init()` failing with `INITERR_SIG` (9): ByteHook now
   compiles its own vendored `bytesig.c` with its `bytesig_*` globals
   renamed to `bh_bytesig_*`, giving it signal state separate from

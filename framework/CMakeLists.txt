@@ -27,6 +27,11 @@
 #     INITERR_SIG: ShadowHook's init registers SIGSEGV/SIGBUS first,
 #     and bytesig_init() rejects the second registration for the same
 #     signal (phone-proven, 2026-12-05).
+#   - ShadowHook's "nothing" library is NOT folded into libnoctis.so:
+#     upstream builds it as the separate shared library
+#     libshadowhook_nothing.so (target below), and ShadowHook's linker
+#     init dlopens it BY NAME during shadowhook_init(). It must ship as
+#     its own file next to libnoctis.so.
 #   - imgui backends/imgui_impl_android.cpp: that backend translates
 #     AInputQueue events; Noctis receives touches from its own libinput
 #     hook and feeds ImGui's IO queue directly (src/input_hook.cpp).
@@ -127,4 +132,25 @@ target_link_libraries(noctis PRIVATE
     EGL
     GLESv3
     dl
+)
+
+# ---- ShadowHook's companion "nothing" library -> libshadowhook_nothing.so ----
+# ShadowHook's linker init (sh_linker.c, sh_linker_hook_call_ctors_dtors)
+# dlopens "libshadowhook_nothing.so" (SH_LINKER_SHADOWHOOK_NOTHING_BASE_NAME)
+# by name during shadowhook_init(): loading the empty library fires the
+# hooked soinfo::call_constructors, which is what performs ShadowHook's
+# soinfo memory scan; the init then checks the scan result. If the dlopen
+# fails (file absent), sh_linker_init() returns -1 and shadowhook_init()
+# reports SHADOWHOOK_ERRNO_INIT_LINKER (12) — exactly what Brandon's
+# first phone tests showed, because this target did not exist and the
+# file was never shipped. Upstream builds it as its own shared library
+# from nothing/sh_nothing.c (a deliberately empty translation unit);
+# mirror that here. Nothing links against it — it only has to sit in
+# the same directory as libnoctis.so (the APK's lib/arm64-v8a/), so CI
+# uploads it next to libnoctis.so.
+add_library(shadowhook_nothing SHARED ${SH_DIR}/nothing/sh_nothing.c)
+
+# Plan Q35: 16 KB page alignment for Android 15+ devices.
+target_link_options(shadowhook_nothing PRIVATE
+    -Wl,-z,max-page-size=16384
 )
