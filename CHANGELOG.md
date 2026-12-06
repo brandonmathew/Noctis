@@ -62,6 +62,15 @@ Pre-1.0: minor bumps may break the API (see README).
 - Vendored ShadowHook, ByteHook, and ImGui are now compiled into
   `libnoctis.so` from source (see the "Noctis build integration" notes
   in each library's `VERSION.md`).
+- Stage 1 diagnostic #2: an init-time symbol probe
+  (`framework/src/symbol_probe.cpp`) that opens the device's own
+  `/system/lib64/libinput.so` and `/system/lib64/libandroid_runtime.so`,
+  parses their ELF dynamic and regular symbol tables, and logs every
+  `InputConsumer` / `initializeMotionEvent` symbol (table, defined vs
+  undefined, value) to `noctis.log`. It exists to establish — from the
+  device's own files, not another Android version's source — why
+  `shadowhook_hook_sym_name()` could not resolve
+  `InputConsumer::initializeMotionEvent` on Android 17 (errno 18).
 
 ### Removed
 

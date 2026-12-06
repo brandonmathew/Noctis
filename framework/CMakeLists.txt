@@ -94,6 +94,7 @@ add_library(noctis SHARED
     src/logger.cpp
     src/ui_state.cpp
     src/init.cpp
+    src/symbol_probe.cpp
     src/render_hook.cpp
     src/menu.cpp
     src/input_hook.cpp

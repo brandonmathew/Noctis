@@ -21,6 +21,7 @@
 
 #include "input_hook.hpp"
 #include "render_hook.hpp"
+#include "symbol_probe.hpp"
 #include "noctis/logger.hpp"
 #include "noctis/noctis.hpp"
 
@@ -84,6 +85,13 @@ void* init_thread(void*) {
     log::init();
     log::info("Noctis v%s init — Stage 1 core skeleton", NOCTIS_VERSION_STRING);
     log::info("init: package=%s", log::package_name().c_str());
+
+    // Stage 1 diagnostic #2: dump the InputConsumer /
+    // initializeMotionEvent symbols from the device's own libinput.so
+    // and libandroid_runtime.so into the log (see symbol_probe.cpp).
+    // Pure file reading; runs first so the evidence is in the log even
+    // if a later init step misbehaves.
+    probe_input_symbols();
 
     // Diagnostic build: recordable mode on before any ShadowHook
     // operation, and debuggable=true so ShadowHook keeps its internal
